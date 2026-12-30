@@ -1,0 +1,418 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum RoleName {
+  ADMIN
+  DOCTOR
+  STAFF
+}
+
+enum PatientStatus {
+  NEW
+  EXISTING
+  ARCHIVED
+}
+
+enum ConversationState {
+  OPEN
+  AWAITING_STAFF
+  PAUSED
+  CLOSED
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageType {
+  TEXT
+  INTERACTIVE_BUTTONS
+  INTERACTIVE_LIST
+  TEMPLATE
+  SYSTEM
+}
+
+enum MessageStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum AppointmentStatus {
+  REQUESTED
+  APPROVED
+  RESCHEDULED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum TreatmentType {
+  CONSULTATION
+  CLEANING
+  FILLING
+  ROOT_CANAL
+  EXTRACTION
+  IMPLANT
+  SURGERY
+  ORTHODONTICS
+  OTHER
+}
+
+enum FollowUpStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  PAUSED
+  CANCELLED
+}
+
+enum FollowUpStepStatus {
+  PENDING
+  SENT
+  RESPONDED
+  SKIPPED
+  FAILED
+}
+
+enum TemplateCategory {
+  WELCOME
+  APPOINTMENT
+  POST_VISIT
+  POST_SURGERY
+  REMINDER
+  MARKETING
+  UTILITY
+}
+
+enum TemplateStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+}
+
+enum AutomationTrigger {
+  INCOMING_MESSAGE
+  NEW_PATIENT
+  APPOINTMENT_REQUESTED
+  VISIT_COMPLETED
+  SURGERY_REGISTERED
+  SCHEDULED_FOLLOWUP
+  PATIENT_RESPONSE
+}
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  URGENT
+}
+
+// ---------------------------------------------------------------------------
+// Users & Roles
+// ---------------------------------------------------------------------------
+
+model Role {
+  id          String   @id @default(cuid())
+  name        RoleName @unique
+  description String?
+  users       User[]
+  createdAt   DateTime @default(now())
+}
+
+model User {
+  id           String    @id @default(cuid())
+  name         String
+  email        String    @unique
+  passwordHash String
+  isActive     Boolean   @default(true)
+  roleId       String
+  role         Role      @relation(fields: [roleId], references: [id])
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  appointmentsApproved Appointment[]     @relation("ApprovedAppointments")
+  treatmentRecords     TreatmentRecord[]
+  auditLogs            AuditLog[]
+  notificationsRead    NotificationLog[] @relation("ReadNotifications")
+
+  @@index([roleId])
+}
+
+// ---------------------------------------------------------------------------
+// Patients
+// ---------------------------------------------------------------------------
+
+model Patient {
+  id             String        @id @default(cuid())
+  fullName       String
+  phone          String        @unique
+  email          String?
+  dateOfBirth    DateTime?
+  gender         String?
+  status         PatientStatus @default(NEW)
+  whatsappOptIn  Boolean       @default(true)
+  optedOutAt     DateTime?
+  medicalNotes   String?
+  allergies      String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  conversations    Conversation[]
+  appointments     Appointment[]
+  treatmentRecords TreatmentRecord[]
+  followUpSchedules FollowUpSchedule[]
+  notifications    NotificationLog[]
+
+  @@index([phone])
+  @@index([fullName])
+}
+
+// ---------------------------------------------------------------------------
+// Conversations & Messages
+// ---------------------------------------------------------------------------
+
+model Conversation {
+  id                  String            @id @default(cuid())
+  patientId           String
+  patient             Patient           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  channel             String            @default("whatsapp")
+  state               ConversationState @default(OPEN)
+  isAutomated         Boolean           @default(true)
+  currentFlow         String?
+  flowStep            String?
+  lastCustomerMsgAt   DateTime?
+  windowExpiresAt     DateTime?
+  unreadCount         Int               @default(0)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  messages Message[]
+
+  @@index([patientId])
+  @@index([state])
+}
+
+model Message {
+  id                String           @id @default(cuid())
+  conversationId    String
+  conversation      Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  externalMessageId String?          @unique
+  idempotencyKey    String?          @unique
+  direction         MessageDirection
+  type              MessageType      @default(TEXT)
+  body              String
+  metadata          Json?
+  status            MessageStatus    @default(QUEUED)
+  errorMessage      String?
+  retryCount        Int              @default(0)
+  isSimulated       Boolean          @default(true)
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  readAt            DateTime?
+  createdAt         DateTime         @default(now())
+
+  @@index([conversationId, createdAt])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Appointments
+// ---------------------------------------------------------------------------
+
+model Appointment {
+  id              String            @id @default(cuid())
+  patientId       String
+  patient         Patient           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  preferredDate   DateTime
+  preferredTime   String
+  confirmedAt     DateTime?
+  reason          String?
+  isNewPatient    Boolean           @default(true)
+  status          AppointmentStatus @default(REQUESTED)
+  source          String            @default("whatsapp")
+  staffNotes      String?
+  approvedById    String?
+  approvedBy      User?             @relation("ApprovedAppointments", fields: [approvedById], references: [id])
+  completedAt     DateTime?
+  thankYouSentAt  DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  treatmentRecords TreatmentRecord[]
+
+  @@index([patientId])
+  @@index([status, preferredDate])
+}
+
+// ---------------------------------------------------------------------------
+// Treatments & Surgery Records
+// ---------------------------------------------------------------------------
+
+model TreatmentRecord {
+  id               String        @id @default(cuid())
+  patientId        String
+  patient          Patient       @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  appointmentId    String?
+  appointment      Appointment?  @relation(fields: [appointmentId], references: [id])
+  doctorId         String?
+  doctor           User?         @relation(fields: [doctorId], references: [id])
+  type             TreatmentType
+  title            String
+  description      String?
+  isSurgery        Boolean       @default(false)
+  toothArea        String?
+  careInstructions String?
+  performedAt      DateTime      @default(now())
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  followUpSchedules FollowUpSchedule[]
+
+  @@index([patientId])
+  @@index([isSurgery])
+}
+
+// ---------------------------------------------------------------------------
+// Follow-up Schedules, Steps & Responses
+// ---------------------------------------------------------------------------
+
+model FollowUpSchedule {
+  id                String           @id @default(cuid())
+  patientId         String
+  patient           Patient          @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  treatmentRecordId String?
+  treatmentRecord   TreatmentRecord? @relation(fields: [treatmentRecordId], references: [id])
+  title             String
+  description       String?
+  status            FollowUpStatus   @default(SCHEDULED)
+  startsAt          DateTime         @default(now())
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  steps FollowUpStep[]
+
+  @@index([patientId])
+  @@index([status])
+}
+
+model FollowUpStep {
+  id              String             @id @default(cuid())
+  scheduleId      String
+  schedule        FollowUpSchedule   @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  sequenceOrder   Int
+  label           String
+  messagePrompt   String
+  scheduledFor    DateTime
+  status          FollowUpStepStatus @default(PENDING)
+  sentAt          DateTime?
+  respondedAt     DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  responses FollowUpResponse[]
+
+  @@index([scheduleId, sequenceOrder])
+  @@index([status, scheduledFor])
+}
+
+model FollowUpResponse {
+  id                   String       @id @default(cuid())
+  stepId               String
+  step                 FollowUpStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  rawMessage           String
+  brushingHabits       String?
+  careInstructionsNote String?
+  discomfortLevel      String?
+  needsAssistance      Boolean      @default(false)
+  staffNotified        Boolean      @default(false)
+  reviewedAt           DateTime?
+  createdAt            DateTime     @default(now())
+
+  @@index([stepId])
+  @@index([needsAssistance])
+}
+
+// ---------------------------------------------------------------------------
+// Message Templates & Automation Rules
+// ---------------------------------------------------------------------------
+
+model MessageTemplate {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  category    TemplateCategory
+  language    String           @default("en")
+  headerText  String?
+  bodyText    String
+  footerText  String?
+  buttonsJson Json?
+  metaName    String?
+  status      TemplateStatus   @default(DRAFT)
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+}
+
+model AutomationRule {
+  id          String            @id @default(cuid())
+  name        String            @unique
+  description String?
+  trigger     AutomationTrigger
+  isActive    Boolean           @default(true)
+  delayMins   Int               @default(0)
+  configJson  Json?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([trigger, isActive])
+}
+
+// ---------------------------------------------------------------------------
+// Notifications & Audit Logs
+// ---------------------------------------------------------------------------
+
+model NotificationLog {
+  id        String               @id @default(cuid())
+  patientId String?
+  patient   Patient?             @relation(fields: [patientId], references: [id])
+  readById  String?
+  readBy    User?                @relation("ReadNotifications", fields: [readById], references: [id])
+  title     String
+  message   String
+  severity  NotificationSeverity @default(INFO)
+  category  String               @default("general")
+  isRead    Boolean              @default(false)
+  readAt    DateTime?
+  createdAt DateTime             @default(now())
+
+  @@index([isRead, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entityType String
+  entityId   String?
+  details    Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
